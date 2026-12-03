@@ -379,6 +379,36 @@ if opencodeOk then
   vim.keymap.set({ "n", "x" }, "<leader>oo", function() return opencode.operator("@this ") end,         { desc = "Append range to OpenCode", expr = true })
   vim.keymap.set({ "n", "x" }, "<leader>op", function() opencode.prompt("@this") end)
 
+  vim.api.nvim_create_user_command("OCMenu", function() opencode.select() end, {})
+  vim.api.nvim_create_user_command("OCPrompt", function(cmdOpts)
+    if cmdOpts.range == 0 then
+      opencode.prompt("@this")
+      return
+    end
+    require("opencode.server.discovery")
+      .get()
+      :next(function(server)
+        local context = require("opencode.context").new(server, {
+          from = { cmdOpts.line1, 0 },
+          to = { cmdOpts.line2, 0 },
+          kind = "line",
+        })
+        return require("opencode.api.prompt").prompt("@this", context)
+      end)
+  end, { range = true })
+
+  -- connect the plugin to the opencode instance started by :Ai, polling until its server is up
+  function _G.OpencodeConnect(retries)
+    retries = retries or 15
+    require("opencode.server.discovery").locally():next(function()
+      return require("opencode.server.discovery").get()
+    end):catch(function()
+      if retries > 0 then
+        vim.defer_fn(function() _G.OpencodeConnect(retries - 1) end, 1000)
+      end
+    end)
+  end
+
   -- the opencode TUI doesn't use the terminal scrollback, so scroll it via the plugin
   function _G.OpencodeTermMappings(buf)
     buf = buf or vim.api.nvim_get_current_buf()
@@ -387,6 +417,10 @@ if opencodeOk then
       ["<C-d>"] = "session.half.page.down",
       ["<C-b>"] = "session.page.up",
       ["<C-f>"] = "session.page.down",
+      ["<C-j>"] = "session.line.down",                                                                                  
+      ["<C-k>"] = "session.line.up",                                                                                    
+      ["gg"]    = "session.first",                                                                                      
+      ["G"]     = "session.last",                                                                                       
     }
     for lhs, cmd in pairs(maps) do
       vim.keymap.set("n", lhs, function() opencode.command(cmd) end, { buffer = buf, desc = "OpenCode " .. cmd })

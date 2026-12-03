@@ -618,6 +618,7 @@ function! s:OpenAiInTerminal()
   let l:openCodeCommand = g:tabnine_available ? 'opencode --port' : 'opencode'
   execute "term! bash --init-file <(echo '. $HOME/.bashrc; " . l:openCodeCommand . "')"
   silent! lua OpencodeTermMappings()
+  silent! lua OpencodeConnect()
 endfunction
 
 augroup filetypedetect

@@ -400,8 +400,15 @@ if opencodeOk then
   -- connect the plugin to the opencode instance started by :Ai, polling until its server is up
   function _G.OpencodeConnect(retries)
     retries = retries or 15
-    require("opencode.server.discovery").locally():next(function()
-      return require("opencode.server.discovery").get()
+    if require("opencode.server").connected then return end
+    require("opencode.server.discovery").locally():next(function(servers)
+      local cwd = vim.fn.getcwd()
+      for _, server in ipairs(servers) do
+        if server.cwd:find(cwd, 0, true) == 1 or cwd:find(server.cwd, 0, true) == 1 then
+          return server:connect()
+        end
+      end
+      return require("opencode.promise").reject("no server with matching cwd yet")
     end):catch(function()
       if retries > 0 then
         vim.defer_fn(function() _G.OpencodeConnect(retries - 1) end, 1000)

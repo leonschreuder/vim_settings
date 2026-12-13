@@ -351,11 +351,15 @@ local tabnineAvailable = vim.g.tabnine_available == 1
 
 local opencodeOk, opencode = pcall(require, "opencode")
 if opencodeOk then
+  -- opencode.nvim v1 exposes the TUI command transport; v2 removed it.
+  local opencodeServerOk, opencodeServer = pcall(require, "opencode.server")
+  local opencodeV1 = opencodeServerOk and type(opencodeServer.tui_execute_command) == "function"
+
   vim.g.opencode_opts = {
     server = {
       start = function()
-        if tabnineAvailable then
-          -- TabNine uses OpenCode v1, which expects the server to be started with --port
+        if opencodeV1 then
+          -- OpenCode v1 (used by TabNine) expects the server to be started with --port
           vim.cmd("rightbelow vsplit term://opencode --port | wincmd p")
         else
           -- OpenCode v2: no --port; the TUI connects to the shared background service
@@ -400,16 +404,50 @@ if opencodeOk then
   -- connect the plugin to the opencode instance started by :Ai, polling until its server is up
   function _G.OpencodeConnect(retries)
     retries = retries or 15
-    if require("opencode.server").connected then return end
-    require("opencode.server.discovery").locally():next(function(servers)
-      local cwd = vim.fn.getcwd()
-      for _, server in ipairs(servers) do
-        if server.cwd:find(cwd, 0, true) == 1 or cwd:find(server.cwd, 0, true) == 1 then
-          return server:connect()
+    local server = require("opencode.server")
+    if server.connected then return end
+
+    local Promise = require("opencode.promise")
+    local discovery = require("opencode.server.discovery")
+    local attempt
+
+    if opencodeV1 then
+      attempt = discovery.locally():next(function(servers)
+        local cwd = vim.fn.getcwd()
+        for _, candidate in ipairs(servers) do
+          local overlaps = candidate.cwd
+            and (candidate.cwd:find(cwd, 0, true) == 1 or cwd:find(candidate.cwd, 0, true) == 1)
+          if overlaps then
+            return candidate:connect()
+          end
         end
+        return Promise.reject("no server with matching cwd yet")
+      end)
+    else
+      -- OpenCode v2 dropped `discovery.locally()`. Wait for the shared service
+      -- registration instead of calling `get()`, which could start a second TUI.
+      local registrations = discovery.registrations()
+      local function connect(i)
+        local registration = registrations[i]
+        if not registration then
+          return Promise.reject("no OpenCode service registered yet")
+        end
+        return server
+          .new(registration.url, { password = registration.password })
+          :next(function(candidate)
+            return candidate:connect()
+          end)
+          :catch(function(err)
+            if registrations[i + 1] then
+              return connect(i + 1)
+            end
+            return Promise.reject(err)
+          end)
       end
-      return require("opencode.promise").reject("no server with matching cwd yet")
-    end):catch(function()
+      attempt = connect(1)
+    end
+
+    attempt:catch(function()
       if retries > 0 then
         vim.defer_fn(function() _G.OpencodeConnect(retries - 1) end, 1000)
       end
@@ -419,18 +457,44 @@ if opencodeOk then
   -- the opencode TUI doesn't use the terminal scrollback, so scroll it via the plugin
   function _G.OpencodeTermMappings(buf)
     buf = buf or vim.api.nvim_get_current_buf()
+
+    -- v1 exposes TUI commands through the plugin. v2 removed that API, so send
+    -- the TUI's own default scroll keybindings to its terminal instead.
+    local function scroll(command, v2Keys, count)
+      count = count or 1
+      if opencodeV1 then
+        for _ = 1, count do
+          opencode.command(command)
+        end
+        return
+      end
+
+      local chan = vim.b[buf].terminal_job_id
+      if chan then
+        pcall(vim.api.nvim_chan_send, chan, v2Keys:rep(count))
+      end
+    end
+
+    -- match the 3-line step used by the global <C-j>/<C-k> scroll mappings
+    local line = 3
     local maps = {
-      ["<C-u>"] = "session.half.page.up",
-      ["<C-d>"] = "session.half.page.down",
-      ["<C-b>"] = "session.page.up",
-      ["<C-f>"] = "session.page.down",
-      ["<C-j>"] = "session.line.down",                                                                                  
-      ["<C-k>"] = "session.line.up",                                                                                    
-      ["gg"]    = "session.first",                                                                                      
-      ["G"]     = "session.last",                                                                                       
+      ["<C-u>"] = { "session.half.page.up", "\x1b\x15" },      -- ctrl+alt+u
+      ["<C-d>"] = { "session.half.page.down", "\x1b\x04" },    -- ctrl+alt+d
+      ["<C-b>"] = { "session.page.up", "\x1b[5~" },            -- page up
+      ["<C-f>"] = { "session.page.down", "\x1b[6~" },          -- page down
+      ["<C-j>"] = { "session.line.down", "\x1b\x05", line },   -- ctrl+alt+e
+      ["<C-k>"] = { "session.line.up", "\x1b\x19", line },     -- ctrl+alt+y
+      ["<C-e>"] = { "session.line.down", "\x1b\x05", line },   -- scroll down in normal mode
+      ["<C-y>"] = { "session.line.up", "\x1b\x19", line },     -- scroll up in normal mode
+      ["<ScrollWheelDown>"] = { "session.line.down", "\x1b\x05", line },
+      ["<ScrollWheelUp>"] = { "session.line.up", "\x1b\x19", line },
+      ["gg"]    = { "session.first", "\x07" },                 -- ctrl+g
+      ["G"]     = { "session.last", "\x1b\x07" },              -- ctrl+alt+g
     }
-    for lhs, cmd in pairs(maps) do
-      vim.keymap.set("n", lhs, function() opencode.command(cmd) end, { buffer = buf, desc = "OpenCode " .. cmd })
+    for lhs, map in pairs(maps) do
+      vim.keymap.set("n", lhs, function()
+        scroll(map[1], map[2], map[3])
+      end, { buffer = buf, desc = "OpenCode " .. map[1] })
     end
   end
 end

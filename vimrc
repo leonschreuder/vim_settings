@@ -439,6 +439,17 @@ nnoremap <leader>gb :AnyJumpBack<CR>
 " Normal mode: open last closed search window again
 nnoremap <leader>gl :AnyJumpLastResults<CR>
 
+" -- opencode {{{2
+
+command! Ai call s:OpenAiInTerminal()
+
+function! s:OpenAiInTerminal()
+  let l:openCodeCommand = g:tabnine_available ? 'opencode --port' : 'opencode'
+  execute "term! bash --init-file <(echo '. $HOME/.bashrc; " . l:openCodeCommand . "')"
+  silent! lua OpencodeTermMappings()
+  silent! lua OpencodeConnect()
+endfunction
+
 " LANGUAGE CONFIG {{{1
 "===============================================================================
 
@@ -612,18 +623,15 @@ endfu
 
 command! JiraCreate call JiraCreate()
 
-command! Ai call s:OpenAiInTerminal()
-
-function! s:OpenAiInTerminal()
-  let l:openCodeCommand = g:tabnine_available ? 'opencode --port' : 'opencode'
-  execute "term! bash --init-file <(echo '. $HOME/.bashrc; " . l:openCodeCommand . "')"
-  silent! lua OpencodeTermMappings()
-  silent! lua OpencodeConnect()
-endfunction
-
 augroup filetypedetect
   au BufNewFile,BufRead *.jira			setf jira
 augroup END
+
+
+" open a terminal in a new tab/(v)split, and enter insert mode
+command! Ttabe execute 'tabe' | execute 'term' | startinsert
+command! Tsplit execute 'split' | execute 'term' | startinsert
+command! Tvsplit execute 'vsplit' | execute 'term' | startinsert
 
 " from :h hex-editing
 " vim -b : edit binary using xxd-format!
